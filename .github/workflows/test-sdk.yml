@@ -18,7 +18,7 @@ jobs:
           name: sdk-wheel
           path: artifacts
 
-      - run: pip install artifacts/*.whl pytest==8.3.5
+      - run: pip install artifacts/*.whl pytest==9.2.0
 
       - run: |
           set +e
