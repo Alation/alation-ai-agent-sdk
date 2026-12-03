@@ -31,7 +31,7 @@ requires-dist = [
     { name = "alation-ai-agent-sdk", directory = "../core-sdk" },
     { name = "langchain", specifier = ">=1.0.3" },
     { name = "langchain-core", specifier = ">=1.0.2" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.3.5" },
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.0.3" },
     { name = "requests", specifier = "~=2.33.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.11.8" },
 ]
@@ -54,7 +54,7 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "pytest", specifier = ">=8.3.5" },
+    { name = "pytest", specifier = ">=9.0.3" },
     { name = "ruff", specifier = ">=0.11.8" },
 ]
 
