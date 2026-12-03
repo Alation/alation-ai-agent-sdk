@@ -1,6 +1,7 @@
 import requests
 import pytest
 import os
+import asyncio
 from unittest.mock import patch, MagicMock
 from alation_ai_agent_mcp import server
 from alation_ai_agent_mcp.utils import MCP_SERVER_VERSION
@@ -351,3 +352,93 @@ def test_run_server_cli_with_arguments(mock_create_server):
         mock_create_server.assert_called_with(
             "stdio", None, None, "tool1,tool2", "tool3", None, None, None, None
         )
+
+
+def test_real_fastmcp_registers_tools_and_calls_shared_sdk(mock_alation_sdk):
+    """Exercise protocol registration and serialisation without mocking FastMCP."""
+    from fastmcp import Client
+
+    _, sdk = mock_alation_sdk
+    sdk.get_data_products.return_value = {"products": [{"id": "42"}]}
+    enabled = ",".join(
+        value
+        for name, value in vars(AlationTools).items()
+        if name.isupper() and isinstance(value, str)
+    )
+    mcp = server.create_server(
+        "stdio", enabled_tools_str=enabled, enabled_beta_tools_str=enabled
+    )
+
+    async def exercise():
+        async with Client(mcp) as client:
+            tools = await client.list_tools()
+            names = {tool.name for tool in tools}
+            assert {"get_data_products", "get_lineage", "alation_context"} <= names
+            result = await client.call_tool("get_data_products", {"product_id": "42"})
+            assert not result.is_error
+            assert result.data == {"products": [{"id": "42"}]}
+
+    asyncio.run(exercise())
+    sdk.get_data_products.assert_called_once_with("42", None)
+
+
+def test_real_http_app_discovery_authentication_and_per_request_sdk(monkeypatch):
+    """Keep discovery public, reject bad tokens, and forward each caller's token."""
+    from fastmcp.server.auth import AccessToken
+    from starlette.testclient import TestClient
+    from alation_ai_agent_mcp.auth import AlationTokenVerifier
+
+    async def verify_token(self, token):
+        if token not in {"alice-token", "bob-token"}:
+            return None
+        return AccessToken(token=token, client_id=token, scopes=[])
+
+    monkeypatch.setattr(AlationTokenVerifier, "verify_token", verify_token)
+    sdk = MagicMock()
+    sdk.get_data_products.return_value = {"products": []}
+    with patch(
+        "alation_ai_agent_mcp.register_tools.AlationAIAgentSDK", return_value=sdk
+    ) as sdk_factory:
+        mcp = server.create_server(
+            "http",
+            base_url="https://mock-alation.com",
+            external_url="https://mcp.example.com",
+        )
+        with TestClient(mcp.http_app(stateless_http=True, json_response=True)) as client:
+            metadata_path = "/.well-known/oauth-protected-resource/mcp"
+            metadata = client.get(metadata_path)
+            assert metadata.status_code == 200
+            assert metadata.json()["resource"] == "https://mcp.example.com/mcp"
+            assert metadata.json()["authorization_servers"] == ["https://mock-alation.com/"]
+            headers = {"Accept": "application/json, text/event-stream"}
+            request = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+            for auth in ({}, {"Authorization": "Bearer invalid-token"}):
+                rejected = client.post("/mcp", headers={**headers, **auth}, json=request)
+                assert rejected.status_code == 401
+                assert metadata_path in rejected.headers["www-authenticate"]
+            sdk_factory.assert_not_called()
+
+            for token in ("alice-token", "bob-token"):
+                authenticated = {**headers, "Authorization": f"Bearer {token}"}
+                listed = client.post("/mcp", headers=authenticated, json=request)
+                assert listed.status_code == 200
+                assert "get_data_products" in {
+                    tool["name"] for tool in listed.json()["result"]["tools"]
+                }
+                called = client.post(
+                    "/mcp",
+                    headers=authenticated,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "get_data_products",
+                            "arguments": {"product_id": "42"},
+                        },
+                    },
+                )
+                assert called.status_code == 200
+                assert not called.json()["result"].get("isError", False)
+                assert sdk_factory.call_args.kwargs["auth_params"].token == token
+            assert sdk_factory.call_count == 2
