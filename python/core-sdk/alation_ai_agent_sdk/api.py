@@ -1,31 +1,32 @@
-import time
-import logging
-import urllib.parse
 import json
+import logging
+import time
+import urllib.parse
+from http import HTTPStatus
+from typing import Any, Dict, Generator, List, Optional, Tuple, Union
+
 import requests
 import requests.exceptions
-from typing import Any, Dict, Generator, List, Optional, Tuple, Union
-from http import HTTPStatus
-from .types import (
-    ServiceAccountAuthParams,
-    BearerTokenAuthParams,
-    SessionAuthParams,
-    AuthParams,
-)
-from .utils import SDK_VERSION
-from .errors import AlationAPIError, AlationErrorClassifier
-
 from alation_ai_agent_sdk.lineage import (
     LineageBatchSizeType,
     LineageDesignTimeType,
+    LineageDirectionType,
+    LineageExcludedSchemaIdsType,
     LineageGraphProcessingType,
     LineageOTypeFilterType,
     LineagePagination,
     LineageRootNode,
-    LineageExcludedSchemaIdsType,
     LineageTimestampType,
-    LineageDirectionType,
 )
+
+from .errors import AlationAPIError, AlationErrorClassifier
+from .types import (
+    AuthParams,
+    BearerTokenAuthParams,
+    ServiceAccountAuthParams,
+    SessionAuthParams,
+)
+from .utils import SDK_VERSION
 
 AUTH_METHOD_SERVICE_ACCOUNT = "service_account"
 AUTH_METHOD_BEARER_TOKEN = "bearer_token"
@@ -502,6 +503,21 @@ class AlationAPI:
             logger.error(f"Error checking token validity: {e}")
 
         self._generate_new_token()
+
+    def get_valid_token(self) -> str:
+        """Return a token, renewing service-account credentials when needed.
+
+        Supplied bearer tokens are returned as-is; their issuer owns renewal.
+        Session authentication cannot provide a bearer token.
+        """
+        self._with_valid_auth(disallowed_methods=[AUTH_METHOD_SESSION])
+        if not self.access_token:
+            raise AlationAPIError(
+                "Authentication did not provide an access token.",
+                reason="Missing Access Token",
+                resolution_hint="Use service_account or bearer_token authentication.",
+            )
+        return self.access_token
 
     def _get_request_headers(
         self, header_overrides: Optional[Dict[str, str]] = None

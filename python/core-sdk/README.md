@@ -1,5 +1,12 @@
 # Alation AI Agent SDK
 
+## 1.1.0
+
+`sdk.api.get_valid_token()` returns the current access token and renews
+service-account tokens when needed. Supplied bearer tokens are returned as-is;
+their issuer owns renewal. Session authentication cannot provide a token.
+This public method supports MCP 2.0 without depending on private SDK methods.
+
 The Alation AI Agent SDK is a Python library that enables AI agents to access and leverage metadata from the Alation Data Catalog.
 
 ## Overview
