@@ -4,6 +4,31 @@ The SDK includes built-in support for the Model Context Protocol (MCP), which en
 
 This package provides an MCP server that exposes Alation Data Catalog capabilities to AI agents with support for multiple transport modes.
 
+## Upgrading to 2.0
+
+Version 2.0 changes the default tool names, schemas and execution path to hosted
+MCP. Review existing enabled/disabled lists before upgrading. To retain the 1.x
+tool contracts and local beta settings, add `--tool-source sdk`.
+
+**Disabled tools must use exact hosted names in remote mode.** Legacy SDK names
+are not translated. If any disabled name is absent from the caller's upstream
+tool list, discovery and tool calls fail closed with a migration error. This also
+applies when a selected custom server or permission change removes that tool.
+Update the filter or use SDK mode. Unknown enabled names generate a warning and
+remain excluded.
+
+`ALATION_ENABLED_BETA_TOOLS` and `--enabled-beta-tools` generate a warning in
+remote mode instead of stopping startup. They do not affect hosted tools; use
+`--tool-source sdk` to retain their previous behaviour.
+
+### Changelog
+
+- **MCP 2.0.0:** discover permitted hosted tools by default; support custom server
+  UUIDs; validate disabled filters; reuse one upstream session per tool call
+  without caching tool lists across requests.
+- **SDK 1.1.0:** add the public `sdk.api.get_valid_token()` method. MCP 2.0 requires
+  SDK `>=1.1.0,<2.0.0`. Publish SDK 1.1.0 before MCP 2.0.0.
+
 ## Permission-aware tool discovery
 
 By default, both STDIO and HTTP modes discover tools from your instance's hosted
@@ -16,6 +41,8 @@ credentials and the hosted tool's schema.
   cached across callers.
 - Publication and permission changes appear on the next `tools/list` request.
   Refresh tools in your MCP client if it caches discovery results.
+- Each tool call checks the upstream list again. Lookup and execution share one
+  fresh upstream session, which closes when the call finishes, including errors.
 - `--enabled-tools` and `--disabled-tools` use hosted MCP tool names and can
   narrow the returned tools. They cannot grant access.
 - If hosted MCP is unavailable, discovery returns an error rather than a static
@@ -292,6 +319,7 @@ start-alation-mcp-server \
   --host 0.0.0.0 \
   --port 8000 \
   --external-url https://your-load-balancer.com \
+  --tool-source sdk \
   --disabled-tools "TOOL1,TOOL2" \
   --enabled-beta-tools "LINEAGE"
 ```
@@ -418,6 +446,7 @@ docker run \
 # With tool configuration
 docker run --env-file .env \
   ghcr.io/alation/alation-ai-agent-sdk/alation-mcp-server:latest \
+  --tool-source sdk \
   --disabled-tools "TOOL1,TOOL2" \
   --enabled-beta-tools "LINEAGE"
 ```
@@ -438,6 +467,7 @@ docker run \
   -p 9000:9000 \
   ghcr.io/alation/alation-ai-agent-sdk/alation-mcp-server:latest \
   --transport http --host 0.0.0.0 --port 9000 \
+  --tool-source sdk \
   --disabled-tools "TOOL1,TOOL2" \
   --enabled-beta-tools "LINEAGE"
 ```

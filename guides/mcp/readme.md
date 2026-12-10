@@ -42,6 +42,12 @@ Documentation for integrating with MCP clients:
 
 ## Features and Tools
 
+MCP 2.0 changes the default tool contracts. Review existing filters before
+upgrading, or add `--tool-source sdk` to retain the 1.x behaviour. In remote mode,
+unknown disabled names block discovery and execution; unknown enabled names
+warn and remain excluded. Local beta settings warn and apply only in SDK mode.
+See the [2.0 migration notes](../../python/dist-mcp/README.md#upgrading-to-20).
+
 By default, the local server discovers tools from your instance's hosted
 `/ai/mcp/` endpoint using the caller's credentials. It reflects the caller's
 available tools, including custom agents exposed through MCP, on each
@@ -50,7 +56,8 @@ changes if the client caches its tool list.
 
 Tool calls use the hosted schema and the same credentials. HTTP mode keeps each
 caller's tools separate. Optional enabled/disabled lists use hosted tool names
-and only narrow access.
+and only narrow access. Each tool call checks current permissions and shares one
+upstream session for lookup and execution; sessions close after each call.
 
 To use a custom server hosted at `/ai/mcp/<uuid>/`, pass
 `--mcp-server-id "<uuid>"` or set `ALATION_MCP_SERVER_ID`. Discovery and execution

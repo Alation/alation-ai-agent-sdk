@@ -1,11 +1,13 @@
 """Regression coverage for permission-aware hosted MCP discovery."""
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import MagicMock
 
 import pytest
 from fastmcp import Client, FastMCP
 from fastmcp.server.auth import AccessToken
+from fastmcp.server.middleware import Middleware
 from mcp.shared.exceptions import McpError
 from starlette.testclient import TestClient
 
@@ -39,8 +41,9 @@ def test_stdio_discovers_new_tools_and_refreshes_credentials(
     def renew_token():
         if sdk.api.access_token == "expired-token":
             sdk.api.access_token = "renewed-token"
+        return sdk.api.access_token
 
-    sdk.api._with_valid_auth.side_effect = renew_token
+    sdk.api.get_valid_token.side_effect = renew_token
     allowed = {"initial-token": {"run_alpha"}, "renewed-token": {"run_alpha"}}
     forwarded = []
 
@@ -77,7 +80,7 @@ def test_stdio_discovers_new_tools_and_refreshes_credentials(
     asyncio.run(exercise())
     assert forwarded[0] == "initial-token"
     assert forwarded[-1] == "renewed-token"
-    assert sdk.api._with_valid_auth.call_count == len(forwarded)
+    assert sdk.api.get_valid_token.call_count == len(forwarded)
 
 
 @pytest.mark.parametrize("mcp_server_id", [None, CUSTOM_SERVER_ID])
@@ -154,6 +157,7 @@ def test_http_permissions_are_isolated_and_revocations_block_calls(
         assert {t["name"] for t in rpc("alice-token").json()["result"]["tools"]} == {
             "run_alpha"
         }
+        before_call = len(forwarded)
         called = rpc(
             "bob-token",
             "tools/call",
@@ -167,6 +171,34 @@ def test_http_permissions_are_isolated_and_revocations_block_calls(
             "message": "permitted",
         }
         assert forwarded[-1] == "bob-token"
+        assert len(forwarded) == before_call + 1
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            alice_call = pool.submit(
+                rpc,
+                "alice-token",
+                "tools/call",
+                {
+                    "name": "run_alpha",
+                    "arguments": {"message": "alice"},
+                },
+            )
+            bob_call = pool.submit(
+                rpc,
+                "bob-token",
+                "tools/call",
+                {
+                    "name": "run_beta",
+                    "arguments": {"message": "bob"},
+                },
+            )
+            assert alice_call.result().json()["result"]["structuredContent"] == {
+                "caller": "alice-token",
+                "message": "alice",
+            }
+            assert bob_call.result().json()["result"]["structuredContent"] == {
+                "caller": "bob-token",
+                "message": "bob",
+            }
 
 
 def test_filters_only_narrow_remote_permissions(monkeypatch):
@@ -177,6 +209,7 @@ def test_filters_only_narrow_remote_permissions(monkeypatch):
     )
     sdk = MagicMock()
     sdk.api.access_token = "token"
+    sdk.api.get_valid_token.return_value = "token"
     mcp = FastMCP("Filtered")
     mcp.add_provider(
         discovery.create_remote_provider(
@@ -196,6 +229,139 @@ def test_filters_only_narrow_remote_permissions(monkeypatch):
             assert denied.is_error
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("configuration", ["environment", "cli"])
+def test_unknown_disabled_name_blocks_listing_and_execution(monkeypatch, configuration):
+    calls = []
+    upstream = FastMCP("Hosted")
+
+    @upstream.tool
+    def run_get_data_product() -> str:
+        calls.append("called")
+        return "must stay disabled"
+
+    sdk = MagicMock()
+    sdk.api.get_valid_token.return_value = "token"
+    monkeypatch.setattr(server, "AlationAIAgentSDK", lambda *a, **kw: sdk)
+    monkeypatch.setattr(discovery, "ProxyClient", lambda *a, **kw: Client(upstream))
+    monkeypatch.setenv("ALATION_AUTH_METHOD", "service_account")
+    monkeypatch.setenv("ALATION_CLIENT_ID", "client")
+    monkeypatch.setenv("ALATION_CLIENT_SECRET", "secret")
+    kwargs = {}
+    if configuration == "environment":
+        monkeypatch.setenv("ALATION_DISABLED_TOOLS", "get_data_product")
+    else:
+        kwargs["disabled_tools_str"] = "get_data_product"
+    mcp = server.create_server("stdio", base_url="https://tenant.example.com", **kwargs)
+
+    async def exercise():
+        async with Client(mcp) as client:
+            with pytest.raises(McpError, match="Disabled tools are absent"):
+                await client.list_tools()
+            result = await client.call_tool(
+                "run_get_data_product", {}, raise_on_error=False
+            )
+            assert result.is_error
+            assert "Disabled tools are absent" in result.content[0].text
+
+    asyncio.run(exercise())
+    assert calls == []
+
+
+def test_unknown_enabled_name_warns_without_exposing_other_tools(monkeypatch, caplog):
+    sdk = MagicMock()
+    sdk.api.get_valid_token.return_value = "token"
+    monkeypatch.setattr(
+        discovery,
+        "ProxyClient",
+        lambda url, auth: upstream_client({"token": {"run_alpha"}}, auth),
+    )
+    mcp = FastMCP("Filtered")
+    mcp.provider_error_strategy = "raise"
+    mcp.add_provider(
+        discovery.create_remote_provider(
+            "https://tenant.example.com", sdk, enabled_tools={"old_sdk_name"}
+        )
+    )
+
+    async def exercise():
+        async with Client(mcp) as client:
+            assert await client.list_tools() == []
+
+    asyncio.run(exercise())
+    assert "Enabled tools are absent" in caplog.text
+
+
+@pytest.mark.parametrize("configuration", ["environment", "cli"])
+def test_remote_beta_settings_warn_instead_of_crashing(
+    monkeypatch, caplog, configuration
+):
+    kwargs = {}
+    if configuration == "environment":
+        monkeypatch.setenv("ALATION_ENABLED_BETA_TOOLS", "LINEAGE")
+    else:
+        kwargs["enabled_beta_tools_str"] = "LINEAGE"
+    mcp = server.create_server("http", base_url="https://tenant.example.com", **kwargs)
+    assert isinstance(mcp, FastMCP)
+    assert "Ignoring local beta tool settings" in caplog.text
+    assert "--tool-source sdk" in caplog.text
+
+
+def test_tool_call_reuses_one_session_and_closes_after_failure(monkeypatch):
+    initialized = []
+    requested = []
+
+    class CountInitializations(Middleware):
+        async def on_initialize(self, context, call_next):
+            initialized.append("initialize")
+            return await call_next(context)
+
+    upstream = FastMCP("Hosted", middleware=[CountInitializations()])
+
+    @upstream.tool
+    def probe(fail: bool = False) -> str:
+        if fail:
+            raise ValueError("synthetic tool failure")
+        return "ok"
+
+    def connect(url, auth):
+        client = Client(upstream)
+        requested.append(client)
+        return client
+
+    sdk = MagicMock()
+    sdk.api.get_valid_token.return_value = "token"
+    monkeypatch.setattr(discovery, "ProxyClient", connect)
+    provider = discovery.create_remote_provider("https://tenant.example.com", sdk)
+    mcp = FastMCP("Proxy", middleware=[discovery.RemoteSessionMiddleware(provider)])
+    mcp.add_provider(provider)
+
+    async def exercise():
+        async with Client(mcp) as client:
+            # Warm downstream discovery before measuring individual calls.
+            await client.list_tools()
+            for fail in (False, True, False):
+                before = len(initialized)
+                result = await client.call_tool(
+                    "probe", {"fail": fail}, raise_on_error=False
+                )
+                assert result.is_error == fail
+                assert len(initialized) == before + 1
+                assert not requested[-1].is_connected()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("tool_source", ["remote", "sdk"])
+def test_unknown_transport_rejected_before_sdk_creation(monkeypatch, tool_source):
+    sdk = MagicMock()
+    monkeypatch.setattr(server, "AlationAIAgentSDK", sdk)
+    with pytest.raises(ValueError, match="Unknown transport mode"):
+        server.create_server(
+            "unknown", base_url="https://tenant.example.com", tool_source=tool_source
+        )
+    sdk.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -245,6 +411,7 @@ def test_remote_discovery_does_not_fall_back_to_static_tools(
 ):
     sdk = MagicMock()
     sdk.api.access_token = "token"
+    sdk.api.get_valid_token.return_value = "token"
 
     def unavailable(url, auth):
         suffix = f"{mcp_server_id}/" if mcp_server_id else ""

@@ -24,7 +24,7 @@ from fastmcp.server.auth import RemoteAuthProvider
 from pydantic import AnyHttpUrl
 
 from .auth import AlationTokenVerifier, get_stdio_auth_params
-from .discovery import create_remote_provider
+from .discovery import RemoteSessionMiddleware, create_remote_provider
 from .register_tools import (
     register_tools,
 )
@@ -134,9 +134,10 @@ def create_server(
         base_url, enabled_tools_str, disabled_tools_str, enabled_beta_tools_str
     )
     if tool_source == "remote" and beta_tools_enabled:
-        raise ValueError(
-            "Beta tool settings require --tool-source sdk. "
-            "Remote discovery uses the tools exposed by the Alation server."
+        logger.warning(
+            "Ignoring local beta tool settings in remote mode. "
+            "Hosted MCP controls tool availability; use --tool-source sdk "
+            "to retain legacy beta tool settings."
         )
 
     # Create FastMCP server based on transport mode
@@ -162,15 +163,15 @@ def create_server(
 
     if tool_source == "remote":
         mcp.provider_error_strategy = "raise"
-        mcp.add_provider(
-            create_remote_provider(
-                base_url,
-                sdk=alation_sdk,
-                enabled_tools=set(tools_enabled),
-                disabled_tools=set(tools_disabled),
-                mcp_server_id=mcp_server_id,
-            )
+        provider = create_remote_provider(
+            base_url,
+            sdk=alation_sdk,
+            enabled_tools=set(tools_enabled),
+            disabled_tools=set(tools_disabled),
+            mcp_server_id=mcp_server_id,
         )
+        mcp.add_provider(provider)
+        mcp.add_middleware(RemoteSessionMiddleware(provider))
     else:
         register_tools(
             mcp,
