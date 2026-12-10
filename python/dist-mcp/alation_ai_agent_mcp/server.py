@@ -10,33 +10,34 @@ It supports two transport modes:
 Architecture:
 - STDIO mode creates a shared SDK instance with pre-configured authentication
 - HTTP mode uses per-request authentication via FastMCP's dependency injection
-- All Alation tools are registered dynamically based on enabled/disabled configuration
+- Hosted MCP supplies the caller's permitted tools and executes their calls
+- Explicit SDK mode retains legacy tool names for existing integrations
 """
 
-from typing import Optional
-from functools import partial
 import logging
+from functools import partial
 
-
+import uvicorn
+from alation_ai_agent_sdk import AlationAIAgentSDK
 from fastmcp import FastMCP
 from fastmcp.server.auth import RemoteAuthProvider
 from pydantic import AnyHttpUrl
-import uvicorn
 
-from alation_ai_agent_sdk import AlationAIAgentSDK
-
-from .auth import get_stdio_auth_params, AlationTokenVerifier
+from .auth import AlationTokenVerifier, get_stdio_auth_params
+from .discovery import create_remote_provider
 from .register_tools import (
     register_tools,
 )
 from .utils import (
-    validate_cloud_instance,
+    MCP_SERVER_VERSION,
     log_initialization_info,
-    setup_logging,
     parse_arguments,
     prepare_server_config,
-    MCP_SERVER_VERSION,
+    setup_logging,
+    validate_cloud_instance,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def create_fastmcp_server(
@@ -45,7 +46,7 @@ def create_fastmcp_server(
     token_verification: str = "opaque",
     host: str = "localhost",
     port: int = 8000,
-    external_url: Optional[str] = None,
+    external_url: str | None = None,
 ) -> FastMCP:
     """
     Create a FastMCP server instance based on transport mode.
@@ -95,14 +96,16 @@ def create_fastmcp_server(
 
 def create_server(
     transport: str,
-    base_url: Optional[str] = None,
-    enabled_tools_str: Optional[str] = None,
-    disabled_tools_str: Optional[str] = None,
-    enabled_beta_tools_str: Optional[str] = None,
+    base_url: str | None = None,
+    enabled_tools_str: str | None = None,
+    disabled_tools_str: str | None = None,
+    enabled_beta_tools_str: str | None = None,
     host: str = "localhost",
     port: int = 8000,
-    external_url: Optional[str] = None,
-    token_verification: Optional[str] = "opaque",
+    external_url: str | None = None,
+    token_verification: str | None = "opaque",
+    tool_source: str = "remote",
+    mcp_server_id: str | None = None,
 ) -> FastMCP:
     """
     Create and configure an MCP server for the specified transport mode.
@@ -115,20 +118,33 @@ def create_server(
         host: Host for HTTP server (only used in HTTP mode)
         port: Port for HTTP server (only used in HTTP mode)
         external_url: External URL for OAuth resource_server_url (only used in HTTP mode)
+        tool_source: Permission-aware "remote" discovery or legacy "sdk" tools.
+        mcp_server_id: Optional custom MCP filter config UUID on this instance.
 
     Returns:
         Configured FastMCP server instance
     """
+    if tool_source not in {"remote", "sdk"}:
+        raise ValueError("tool_source must be 'remote' or 'sdk'")
+    if mcp_server_id is not None and tool_source != "remote":
+        raise ValueError("Custom MCP servers require --tool-source remote")
+
     # Prepare common configuration
     base_url, tools_enabled, tools_disabled, beta_tools_enabled = prepare_server_config(
         base_url, enabled_tools_str, disabled_tools_str, enabled_beta_tools_str
     )
+    if tool_source == "remote" and beta_tools_enabled:
+        raise ValueError(
+            "Beta tool settings require --tool-source sdk. "
+            "Remote discovery uses the tools exposed by the Alation server."
+        )
 
     # Create FastMCP server based on transport mode
     mcp = create_fastmcp_server(
         base_url, transport, token_verification, host, port, external_url
     )
 
+    alation_sdk = None
     if transport == "stdio":
         # STDIO mode: Create shared SDK instance with environment-based auth
         # This SDK is reused for all tool calls to avoid repeated authentication
@@ -144,29 +160,26 @@ def create_server(
         validate_cloud_instance(alation_sdk)
         log_initialization_info(alation_sdk, MCP_SERVER_VERSION)
 
-        # Register tools with explicit tool configuration (same as HTTP mode)
+    if tool_source == "remote":
+        mcp.provider_error_strategy = "raise"
+        mcp.add_provider(
+            create_remote_provider(
+                base_url,
+                sdk=alation_sdk,
+                enabled_tools=set(tools_enabled),
+                disabled_tools=set(tools_disabled),
+                mcp_server_id=mcp_server_id,
+            )
+        )
+    else:
         register_tools(
             mcp,
             alation_sdk=alation_sdk,
-            enabled_tools=set(tools_enabled),
-            disabled_tools=set(tools_disabled),
-            enabled_beta_tools=set(beta_tools_enabled),
-        )
-
-    elif transport == "http":
-        # HTTP mode: No shared SDK - each tool call creates its own SDK instance
-        # Authentication happens per-request via FastMCP's get_access_token()
-        # Register tools with explicit tool configuration
-        register_tools(
-            mcp,
             base_url=base_url,
             enabled_tools=set(tools_enabled),
             disabled_tools=set(tools_disabled),
             enabled_beta_tools=set(beta_tools_enabled),
         )
-
-    else:
-        raise ValueError(f"Unknown transport mode: {transport}")
 
     return mcp
 
@@ -185,6 +198,8 @@ def run_server() -> None:
         port,
         external_url,
         token_verification,
+        tool_source,
+        mcp_server_id,
     ) = parse_arguments()
 
     mcp = create_server(
@@ -197,14 +212,16 @@ def run_server() -> None:
         port,
         external_url,
         token_verification,
+        tool_source,
+        mcp_server_id,
     )
 
     if transport == "stdio":
-        logging.info("Starting Alation MCP STDIO Server")
+        logger.info("Starting Alation MCP STDIO Server")
         mcp.run()
     elif transport == "http":
-        logging.info(f"Starting Alation MCP HTTP Server on {host}:{port}")
-        logging.info(f"OAuth authentication enabled for {base_url}")
+        logger.info(f"Starting Alation MCP HTTP Server on {host}:{port}")
+        logger.info(f"OAuth authentication enabled for {base_url}")
         uvicorn.run(partial(mcp.http_app, stateless_http=True), host=host, port=port)
     else:
         raise ValueError(f"Unknown transport mode: {transport}")

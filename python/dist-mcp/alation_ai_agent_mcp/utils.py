@@ -12,11 +12,11 @@ The utilities are designed to be transport-agnostic and work for both
 STDIO and HTTP modes of the MCP server.
 """
 
-import os
 import argparse
 import logging
-from importlib.metadata import version, PackageNotFoundError
-from typing import Optional, Tuple
+import os
+from importlib.metadata import PackageNotFoundError, version
+from uuid import UUID
 
 from alation_ai_agent_sdk import (
     AlationAIAgentSDK,
@@ -41,7 +41,7 @@ def setup_logging() -> None:
     )
 
 
-def get_base_url(base_url_override: Optional[str] = None) -> str:
+def get_base_url(base_url_override: str | None = None) -> str:
     """
     Get the Alation base URL from CLI argument or environment variable.
 
@@ -62,16 +62,38 @@ def get_base_url(base_url_override: Optional[str] = None) -> str:
     return base_url
 
 
-def parse_arguments() -> Tuple[
-    str, Optional[str], Optional[str], Optional[str], Optional[str], str, int, Optional[str], str
+def parse_arguments() -> tuple[
+    str,
+    str | None,
+    str | None,
+    str | None,
+    str | None,
+    str,
+    int,
+    str | None,
+    str,
+    str,
+    str | None,
 ]:
     """
     Parse command-line arguments for the MCP server.
 
     Returns:
-        Tuple of (transport, base_url, enabled_tools_str, disabled_tools_str, enabled_beta_tools_str, host, port, external_url, token_verification)
+        Tuple of (transport, base_url, enabled_tools_str, disabled_tools_str, enabled_beta_tools_str, host, port, external_url, token_verification, tool_source, mcp_server_id)
     """
     parser = argparse.ArgumentParser(description="Alation MCP Server")
+    parser.add_argument(
+        "--mcp-server-id",
+        type=UUID,
+        default=os.getenv("ALATION_MCP_SERVER_ID"),
+        help="Custom MCP server UUID at /ai/mcp/<uuid>/ (or ALATION_MCP_SERVER_ID)",
+    )
+    parser.add_argument(
+        "--tool-source",
+        choices=["remote", "sdk"],
+        default="remote",
+        help="Permission-aware hosted MCP tools (default), or legacy SDK tools",
+    )
     parser.add_argument(
         "--transport",
         type=str,
@@ -145,6 +167,8 @@ def parse_arguments() -> Tuple[
         args.port,
         external_url,
         args.token_verification,
+        args.tool_source,
+        str(args.mcp_server_id) if args.mcp_server_id is not None else None,
     )
 
 
@@ -183,9 +207,9 @@ def log_initialization_info(
 
 
 def get_tool_configuration(
-    enabled_tools_str: Optional[str] = None,
-    disabled_tools_str: Optional[str] = None,
-    enabled_beta_tools_str: Optional[str] = None,
+    enabled_tools_str: str | None = None,
+    disabled_tools_str: str | None = None,
+    enabled_beta_tools_str: str | None = None,
 ) -> tuple[list[str], list[str], list[str]]:
     """
     Get tool configuration from environment variables or provided parameters.
@@ -218,10 +242,10 @@ def get_tool_configuration(
 
 
 def prepare_server_config(
-    base_url: Optional[str] = None,
-    enabled_tools_str: Optional[str] = None,
-    disabled_tools_str: Optional[str] = None,
-    enabled_beta_tools_str: Optional[str] = None,
+    base_url: str | None = None,
+    enabled_tools_str: str | None = None,
+    disabled_tools_str: str | None = None,
+    enabled_beta_tools_str: str | None = None,
 ) -> tuple[str, list[str], list[str], list[str]]:
     """
     Prepare common server configuration.

@@ -4,6 +4,47 @@ The SDK includes built-in support for the Model Context Protocol (MCP), which en
 
 This package provides an MCP server that exposes Alation Data Catalog capabilities to AI agents with support for multiple transport modes.
 
+## Permission-aware tool discovery
+
+By default, both STDIO and HTTP modes discover tools from your instance's hosted
+`/ai/mcp/` endpoint. The server returns the tools available to the authenticated
+caller, including custom agents exposed through MCP. Tool calls use the same
+credentials and the hosted tool's schema.
+
+- STDIO uses the configured service account and renews its token through the SDK.
+- HTTP forwards each authenticated caller's bearer token. Tool lists are not
+  cached across callers.
+- Publication and permission changes appear on the next `tools/list` request.
+  Refresh tools in your MCP client if it caches discovery results.
+- `--enabled-tools` and `--disabled-tools` use hosted MCP tool names and can
+  narrow the returned tools. They cannot grant access.
+- If hosted MCP is unavailable, discovery returns an error rather than a static
+  fallback list.
+
+This changes the default tool names and schemas to match hosted MCP. For example,
+the SDK's `catalog_context_search_agent` becomes `run_catalog_context_search`.
+For existing prompts that require the old SDK tools, explicitly use
+`--tool-source sdk`. The historical SDK configuration and beta tool options
+below apply to that compatibility mode.
+
+### Custom MCP servers
+
+Pass the UUID from your custom server's `/ai/mcp/<uuid>/` URL:
+
+```bash
+start-alation-mcp-server --mcp-server-id "<uuid>"
+
+# Or configure the environment:
+export ALATION_MCP_SERVER_ID="<uuid>"
+start-alation-mcp-server
+```
+
+This works in STDIO and HTTP modes. Discovery and tool calls both use the selected
+server on `ALATION_BASE_URL`, including its tool selection, fixed parameter
+bindings, and the caller's permissions. The CLI option overrides the environment
+variable. Omit both to use `/ai/mcp/`. Custom servers require the default
+`--tool-source remote` mode.
+
 ## New Major Version 1.x.x
 
 #### Oct 23, 2026 Update
@@ -130,6 +171,7 @@ start-alation-mcp-server
 
 # With custom configuration  
 start-alation-mcp-server \
+  --tool-source sdk \
   --disabled-tools "TOOL1,TOOL2" \
   --enabled-beta-tools "LINEAGE"
 ```
@@ -145,6 +187,7 @@ start-alation-mcp-server \
   --host 0.0.0.0 \
   --port 8000 \
   --external-url https://your-domain.com \
+  --tool-source sdk \
   --disabled-tools "TOOL1,TOOL2" \
   --enabled-beta-tools "LINEAGE"
 
@@ -183,7 +226,8 @@ export ALATION_CLIENT_SECRET="your-client-secret"
 
 # Optional configuration (both modes)
 export ALATION_DISABLED_TOOLS="tool1,tool2"  # Disable specific tools
-export ALATION_ENABLED_BETA_TOOLS="LINEAGE"  # Enable beta tools
+# Legacy SDK mode only (--tool-source sdk):
+export ALATION_ENABLED_BETA_TOOLS="LINEAGE"
 
 # HTTP mode specific (optional)
 export MCP_EXTERNAL_URL="https://your-lb.com"  # External URL for OAuth callbacks

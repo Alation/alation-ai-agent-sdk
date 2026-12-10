@@ -26,7 +26,7 @@ jobs:
 
       - run: |
           set +e
-          pytest python/dist-mcp/tests/test_mcp_server.py --tb=line --maxfail=50 --disable-warnings -v --no-header > mcp-test-output.log 2>&1
+          pytest python/dist-mcp/tests --tb=line --maxfail=50 --disable-warnings -v --no-header > mcp-test-output.log 2>&1
           echo $? > mcp-exit-code.txt
           set -e
 
