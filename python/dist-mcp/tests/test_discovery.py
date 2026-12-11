@@ -80,12 +80,14 @@ def test_stdio_discovers_new_tools_and_refreshes_credentials(
     asyncio.run(exercise())
     assert forwarded[0] == "initial-token"
     assert forwarded[-1] == "renewed-token"
-    assert sdk.api.get_valid_token.call_count == len(forwarded)
+    assert sdk.api.get_valid_token.call_count == 2
+    assert len(forwarded) > sdk.api.get_valid_token.call_count
 
 
 @pytest.mark.parametrize("mcp_server_id", [None, CUSTOM_SERVER_ID])
+@pytest.mark.parametrize("disable_private", [False, True])
 def test_http_permissions_are_isolated_and_revocations_block_calls(
-    monkeypatch, mcp_server_id
+    monkeypatch, mcp_server_id, disable_private
 ):
     allowed = {"alice-token": {"run_alpha", "run_private"}, "bob-token": {"run_beta"}}
     forwarded = []
@@ -108,6 +110,7 @@ def test_http_permissions_are_isolated_and_revocations_block_calls(
         base_url="https://tenant.example.com",
         external_url="https://proxy.example.com",
         mcp_server_id=mcp_server_id,
+        disabled_tools_str="run_private" if disable_private else None,
     )
     with TestClient(mcp.http_app(stateless_http=True, json_response=True)) as client:
 
@@ -130,7 +133,9 @@ def test_http_permissions_are_isolated_and_revocations_block_calls(
         assert rpc("invalid").status_code == 401
         assert forwarded == []
         alice = rpc("alice-token").json()["result"]["tools"]
-        assert {t["name"] for t in alice} == {"run_alpha", "run_private"}
+        assert {t["name"] for t in alice} == (
+            {"run_alpha"} if disable_private else {"run_alpha", "run_private"}
+        )
         bob = rpc("bob-token").json()["result"]["tools"]
         assert {t["name"] for t in bob} == {"run_beta"}
         denied = rpc(
@@ -232,41 +237,76 @@ def test_filters_only_narrow_remote_permissions(monkeypatch):
 
 
 @pytest.mark.parametrize("configuration", ["environment", "cli"])
-def test_unknown_disabled_name_blocks_listing_and_execution(monkeypatch, configuration):
-    calls = []
-    upstream = FastMCP("Hosted")
-
-    @upstream.tool
-    def run_get_data_product() -> str:
-        calls.append("called")
-        return "must stay disabled"
-
+def test_absent_disabled_names_warn_without_blocking_permitted_tools(
+    monkeypatch, caplog, configuration
+):
     sdk = MagicMock()
     sdk.api.get_valid_token.return_value = "token"
     monkeypatch.setattr(server, "AlationAIAgentSDK", lambda *a, **kw: sdk)
-    monkeypatch.setattr(discovery, "ProxyClient", lambda *a, **kw: Client(upstream))
+    monkeypatch.setattr(
+        discovery,
+        "ProxyClient",
+        lambda url, auth: upstream_client(
+            {"token": {"run_alpha", "run_private"}}, auth
+        ),
+    )
     monkeypatch.setenv("ALATION_AUTH_METHOD", "service_account")
     monkeypatch.setenv("ALATION_CLIENT_ID", "client")
     monkeypatch.setenv("ALATION_CLIENT_SECRET", "secret")
     kwargs = {}
     if configuration == "environment":
-        monkeypatch.setenv("ALATION_DISABLED_TOOLS", "get_data_product")
+        monkeypatch.setenv("ALATION_DISABLED_TOOLS", "run_private,not_visible")
     else:
-        kwargs["disabled_tools_str"] = "get_data_product"
+        kwargs["disabled_tools_str"] = "run_private,not_visible"
     mcp = server.create_server("stdio", base_url="https://tenant.example.com", **kwargs)
 
     async def exercise():
         async with Client(mcp) as client:
-            with pytest.raises(McpError, match="Disabled tools are absent"):
-                await client.list_tools()
-            result = await client.call_tool(
-                "run_get_data_product", {}, raise_on_error=False
+            assert {t.name for t in await client.list_tools()} == {"run_alpha"}
+            permitted = await client.call_tool("run_alpha", {"message": "permitted"})
+            assert permitted.data == {"caller": "token", "message": "permitted"}
+            denied = await client.call_tool(
+                "run_private", {"message": "disabled"}, raise_on_error=False
             )
-            assert result.is_error
-            assert "Disabled tools are absent" in result.content[0].text
+            assert denied.is_error
 
     asyncio.run(exercise())
-    assert calls == []
+    assert "Disabled tools are absent" in caplog.text
+
+
+def test_stdio_reuses_token_validation_without_caching_tools(monkeypatch):
+    now = [100.0]
+    sdk = MagicMock()
+    sdk.api.access_token = "initial-token"
+
+    def validate():
+        if now[0] >= 130:
+            sdk.api.access_token = "renewed-token"
+        return sdk.api.access_token
+
+    sdk.api.get_valid_token.side_effect = validate
+    allowed = {"initial-token": {"run_alpha"}, "renewed-token": {"run_beta"}}
+    monkeypatch.setattr(discovery, "monotonic", lambda: now[0])
+    monkeypatch.setattr(
+        discovery, "ProxyClient", lambda url, auth: upstream_client(allowed, auth)
+    )
+    provider = discovery.create_remote_provider("https://tenant.example.com", sdk)
+    mcp = FastMCP("Proxy", middleware=[discovery.RemoteSessionMiddleware(provider)])
+    mcp.add_provider(provider)
+
+    async def exercise():
+        async with Client(mcp) as client:
+            assert {t.name for t in await client.list_tools()} == {"run_alpha"}
+            allowed["initial-token"] = {"run_new"}
+            assert {t.name for t in await client.list_tools()} == {"run_new"}
+            result = await client.call_tool("run_new", {"message": "fresh permissions"})
+            assert result.data["caller"] == "initial-token"
+            assert sdk.api.get_valid_token.call_count == 1
+            now[0] = 130.0
+            assert {t.name for t in await client.list_tools()} == {"run_beta"}
+            assert sdk.api.get_valid_token.call_count == 2
+
+    asyncio.run(exercise())
 
 
 def test_unknown_enabled_name_warns_without_exposing_other_tools(monkeypatch, caplog):
@@ -368,6 +408,7 @@ def test_unknown_transport_rejected_before_sdk_creation(monkeypatch, tool_source
     ("env_id", "cli_id", "expected"),
     [
         (None, None, None),
+        ("", None, None),
         (CUSTOM_SERVER_ID, None, CUSTOM_SERVER_ID),
         (None, CUSTOM_SERVER_ID.upper(), CUSTOM_SERVER_ID),
         ("b6fb959c-169e-4c26-8cb5-e8c420169e11", CUSTOM_SERVER_ID, CUSTOM_SERVER_ID),
@@ -383,6 +424,33 @@ def test_custom_endpoint_configuration(monkeypatch, env_id, cli_id, expected):
         argv.extend(["--mcp-server-id", cli_id])
     monkeypatch.setattr("sys.argv", argv)
     assert parse_arguments()[-1] == expected
+
+
+@pytest.mark.parametrize("env_id", ["", CUSTOM_SERVER_ID, "not-a-uuid"])
+def test_sdk_rollback_ignores_environment_server_id(monkeypatch, caplog, env_id):
+    monkeypatch.setenv("ALATION_MCP_SERVER_ID", env_id)
+    monkeypatch.setattr(
+        "sys.argv", ["start-alation-mcp-server", "--tool-source", "sdk"]
+    )
+    args = parse_arguments()
+    assert args[-2:] == ("sdk", None)
+    mcp = server.create_server(
+        "http",
+        base_url="https://tenant.example.com",
+        tool_source=args[-2],
+        mcp_server_id=args[-1],
+    )
+    assert isinstance(mcp, FastMCP)
+    if env_id:
+        assert "Ignoring ALATION_MCP_SERVER_ID" in caplog.text
+
+
+def test_remote_rejects_invalid_environment_server_id(monkeypatch):
+    monkeypatch.setenv("ALATION_MCP_SERVER_ID", "not-a-uuid")
+    monkeypatch.setattr("sys.argv", ["start-alation-mcp-server"])
+    with pytest.raises(SystemExit) as exc:
+        parse_arguments()
+    assert exc.value.code == 2
 
 
 @pytest.mark.parametrize(

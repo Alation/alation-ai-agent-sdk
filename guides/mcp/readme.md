@@ -44,8 +44,9 @@ Documentation for integrating with MCP clients:
 
 MCP 2.0 changes the default tool contracts. Review existing filters before
 upgrading, or add `--tool-source sdk` to retain the 1.x behaviour. In remote mode,
-unknown disabled names block discovery and execution; unknown enabled names
-warn and remain excluded. Local beta settings warn and apply only in SDK mode.
+absent disabled names warn without blocking permitted tools; unknown enabled
+names warn and remain excluded. Filters use exact hosted names, so review renamed
+tools during migration. Local beta settings warn and apply only in SDK mode.
 See the [2.0 migration notes](../../python/dist-mcp/README.md#upgrading-to-20).
 
 By default, the local server discovers tools from your instance's hosted

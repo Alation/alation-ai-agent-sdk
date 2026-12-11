@@ -85,7 +85,7 @@ def parse_arguments() -> tuple[
     parser.add_argument(
         "--mcp-server-id",
         type=UUID,
-        default=os.getenv("ALATION_MCP_SERVER_ID"),
+        default=None,
         help="Custom MCP server UUID at /ai/mcp/<uuid>/ (or ALATION_MCP_SERVER_ID)",
     )
     parser.add_argument(
@@ -153,6 +153,17 @@ def parse_arguments() -> tuple[
     )
     # Uses parse_known_args() to prevent exit(2) when there are unknown arguments
     args = parser.parse_known_args()[0]
+
+    if args.mcp_server_id is None:
+        env_server_id = os.getenv("ALATION_MCP_SERVER_ID") or None
+        if env_server_id is not None:
+            if args.tool_source == "sdk":
+                logger.warning("Ignoring ALATION_MCP_SERVER_ID in SDK mode.")
+            else:
+                try:
+                    args.mcp_server_id = UUID(env_server_id)
+                except ValueError:
+                    parser.error("ALATION_MCP_SERVER_ID must be a UUID")
 
     # Get external URL from CLI arg or environment variable
     external_url = args.external_url or os.getenv("MCP_EXTERNAL_URL")

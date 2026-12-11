@@ -4,6 +4,7 @@ import logging
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from time import monotonic
 from uuid import UUID
 
 import anyio
@@ -56,11 +57,11 @@ class RemoteMCPProvider(ProxyProvider):
         names = {tool.name for tool in tools}
         unknown_disabled = self.disabled_tools - names
         if unknown_disabled:
-            raise ValueError(
+            logger.warning(
                 "Disabled tools are absent from the caller's hosted MCP tool list: "
-                f"{', '.join(sorted(unknown_disabled))}. "
-                "Use hosted tool names or --tool-source sdk for legacy names. "
-                "Discovery is blocked so disabled tools cannot be exposed."
+                "%s. They are already hidden for this caller; "
+                "filters use exact hosted tool names.",
+                ", ".join(sorted(unknown_disabled)),
             )
         unknown_enabled = self.enabled_tools - names
         if unknown_enabled:
@@ -99,12 +100,25 @@ def create_remote_provider(
     if mcp_server_id is not None:
         endpoint += f"{UUID(mcp_server_id)}/"
     auth_lock = anyio.Lock()
+    cached_token: str | None = None
+    next_validation = 0.0
 
     async def client_factory() -> Client:
+        nonlocal cached_token, next_validation
         if sdk is not None:
-            # Reuse the SDK's token validation and renewal, off the event loop.
+            # Hosted MCP validates every request. Briefly cache introspection,
+            # never permissions, and notice tokens replaced by other SDK calls.
             async with auth_lock:
-                token = await anyio.to_thread.run_sync(sdk.api.get_valid_token)
+                if (
+                    cached_token is None
+                    or sdk.api.access_token != cached_token
+                    or monotonic() >= next_validation
+                ):
+                    cached_token = await anyio.to_thread.run_sync(
+                        sdk.api.get_valid_token
+                    )
+                    next_validation = monotonic() + 30.0
+                token = cached_token
         else:
             caller = get_access_token()
             token = caller.token if caller else None
