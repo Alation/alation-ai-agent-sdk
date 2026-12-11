@@ -42,7 +42,31 @@ Documentation for integrating with MCP clients:
 
 ## Features and Tools
 
-The Alation MCP Server exposes the following tools (available in both modes):
+MCP 2.0 changes the default tool contracts. Review existing filters before
+upgrading, or add `--tool-source sdk` to retain the 1.x behaviour. In remote mode,
+absent disabled names warn without blocking permitted tools; unknown enabled
+names warn and remain excluded. Filters use exact hosted names, so review renamed
+tools during migration. Local beta settings warn and apply only in SDK mode.
+See the [2.0 migration notes](../../python/dist-mcp/README.md#upgrading-to-20).
+
+By default, the local server discovers tools from your instance's hosted
+`/ai/mcp/` endpoint using the caller's credentials. It reflects the caller's
+available tools, including custom agents exposed through MCP, on each
+`tools/list` request. Refresh tools in your client after publication or permission
+changes if the client caches its tool list.
+
+Tool calls use the hosted schema and the same credentials. HTTP mode keeps each
+caller's tools separate. Optional enabled/disabled lists use hosted tool names
+and only narrow access. Each tool call checks current permissions and shares one
+upstream session for lookup and execution; sessions close after each call.
+
+To use a custom server hosted at `/ai/mcp/<uuid>/`, pass
+`--mcp-server-id "<uuid>"` or set `ALATION_MCP_SERVER_ID`. Discovery and execution
+both use that server's selected tools and parameter bindings. This option works
+in both transport modes.
+
+Existing integrations that need the old SDK names can start the server with
+`--tool-source sdk`. These legacy tools include:
 
 - **`alation_context`** - Retrieve contextual information from Alation's catalog using natural language
 - **`alation_bulk_retrieval`** - Retrieve multiple catalog objects
@@ -88,7 +112,8 @@ export MCP_EXTERNAL_URL="https://your-load-balancer.com"
 ```bash
 # Tool configuration
 export ALATION_DISABLED_TOOLS="tool1,tool2"  # Disable specific tools
-export ALATION_ENABLED_BETA_TOOLS="LINEAGE"  # Enable beta tools
+# Legacy SDK mode only (--tool-source sdk):
+export ALATION_ENABLED_BETA_TOOLS="LINEAGE"
 ```
 
 > **Note:** Service account credentials can only be created by Alation admins. If you cannot obtain service account credentials, use user account authentication instead. See [User Account Authentication Guide](../authentication.md#user-account-authentication) for details.

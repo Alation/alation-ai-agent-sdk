@@ -4,7 +4,82 @@ The SDK includes built-in support for the Model Context Protocol (MCP), which en
 
 This package provides an MCP server that exposes Alation Data Catalog capabilities to AI agents with support for multiple transport modes.
 
-## New Major Version 1.x.x
+## Upgrading to 2.0
+
+Version 2.0 changes the default tool names, schemas and execution path to hosted
+MCP. Review existing enabled/disabled lists before upgrading. To retain the 1.x
+tool contracts and local beta settings, add `--tool-source sdk`.
+
+**Disabled tools must use exact hosted names in remote mode.** Legacy SDK names
+are not translated. Disabled names absent from the caller's upstream tool list
+are already hidden and generate a warning; they do not block permitted tools.
+Review renamed tools when migrating: disabling a legacy SDK name does not disable
+its hosted equivalent. Unknown enabled names generate a warning and remain excluded.
+
+`ALATION_ENABLED_BETA_TOOLS` and `--enabled-beta-tools` generate a warning in
+remote mode instead of stopping startup. They do not affect hosted tools; use
+`--tool-source sdk` to retain their previous behaviour.
+
+### Changelog
+
+- **MCP 2.0.0:** discover permitted hosted tools by default; support custom server
+  UUIDs; apply caller-specific tool filters; reuse one upstream session per tool call
+  without caching tool lists across requests.
+- **SDK 1.1.0:** add the public `sdk.api.get_valid_token()` method. MCP 2.0 requires
+  SDK `>=1.1.0,<2.0.0`. Publish SDK 1.1.0 before MCP 2.0.0. CI installs both
+  wheels from the same checkout, so testing does not require a PyPI release.
+
+## Permission-aware tool discovery
+
+By default, both STDIO and HTTP modes discover tools from your instance's hosted
+`/ai/mcp/` endpoint. The server returns the tools available to the authenticated
+caller, including custom agents exposed through MCP. Tool calls use the same
+credentials and the hosted tool's schema.
+
+- STDIO uses the configured service account and renews its token through the SDK.
+  Token validation is reused for up to 30 seconds; hosted MCP still authenticates
+  every request and enforces current permissions.
+- HTTP forwards each authenticated caller's bearer token. Tool lists are not
+  cached across callers.
+- Publication and permission changes appear on the next `tools/list` request.
+  Refresh tools in your MCP client if it caches discovery results.
+- Each tool call checks the upstream list again. Lookup and execution share one
+  fresh upstream session, which closes when the call finishes, including errors.
+- `--enabled-tools` and `--disabled-tools` use hosted MCP tool names and can
+  narrow the returned tools. They cannot grant access.
+- If hosted MCP is unavailable, discovery returns an error rather than a static
+  fallback list.
+
+This changes the default tool names and schemas to match hosted MCP. For example,
+the SDK's `catalog_context_search_agent` becomes `run_catalog_context_search`.
+For existing prompts that require the old SDK tools, explicitly use
+`--tool-source sdk`. The historical SDK configuration and beta tool options
+below apply to that compatibility mode.
+
+### Custom MCP servers
+
+Pass the UUID from your custom server's `/ai/mcp/<uuid>/` URL:
+
+```bash
+start-alation-mcp-server --mcp-server-id "<uuid>"
+
+# Or configure the environment:
+export ALATION_MCP_SERVER_ID="<uuid>"
+start-alation-mcp-server
+```
+
+This works in STDIO and HTTP modes. Discovery and tool calls both use the selected
+server on `ALATION_BASE_URL`, including its tool selection, fixed parameter
+bindings, and the caller's permissions. The CLI option overrides the environment
+variable. Omit both to use `/ai/mcp/`. Custom servers require the default
+`--tool-source remote` mode. Empty environment values use the default endpoint.
+In SDK mode, an environment-sourced server ID is ignored with a warning so
+`--tool-source sdk` remains a rollback path. An explicit `--mcp-server-id` still
+requires remote mode.
+
+## Legacy 1.x configuration (`--tool-source sdk`)
+
+The following SDK tool defaults apply only to legacy SDK mode in MCP 2.0.
 
 #### Oct 23, 2026 Update
 `1.0.0` is the first stable release of the Alation AI Agent SDK.
@@ -130,6 +205,7 @@ start-alation-mcp-server
 
 # With custom configuration  
 start-alation-mcp-server \
+  --tool-source sdk \
   --disabled-tools "TOOL1,TOOL2" \
   --enabled-beta-tools "LINEAGE"
 ```
@@ -145,6 +221,7 @@ start-alation-mcp-server \
   --host 0.0.0.0 \
   --port 8000 \
   --external-url https://your-domain.com \
+  --tool-source sdk \
   --disabled-tools "TOOL1,TOOL2" \
   --enabled-beta-tools "LINEAGE"
 
@@ -183,7 +260,8 @@ export ALATION_CLIENT_SECRET="your-client-secret"
 
 # Optional configuration (both modes)
 export ALATION_DISABLED_TOOLS="tool1,tool2"  # Disable specific tools
-export ALATION_ENABLED_BETA_TOOLS="LINEAGE"  # Enable beta tools
+# Legacy SDK mode only (--tool-source sdk):
+export ALATION_ENABLED_BETA_TOOLS="LINEAGE"
 
 # HTTP mode specific (optional)
 export MCP_EXTERNAL_URL="https://your-lb.com"  # External URL for OAuth callbacks
@@ -248,6 +326,7 @@ start-alation-mcp-server \
   --host 0.0.0.0 \
   --port 8000 \
   --external-url https://your-load-balancer.com \
+  --tool-source sdk \
   --disabled-tools "TOOL1,TOOL2" \
   --enabled-beta-tools "LINEAGE"
 ```
@@ -374,6 +453,7 @@ docker run \
 # With tool configuration
 docker run --env-file .env \
   ghcr.io/alation/alation-ai-agent-sdk/alation-mcp-server:latest \
+  --tool-source sdk \
   --disabled-tools "TOOL1,TOOL2" \
   --enabled-beta-tools "LINEAGE"
 ```
@@ -394,6 +474,7 @@ docker run \
   -p 9000:9000 \
   ghcr.io/alation/alation-ai-agent-sdk/alation-mcp-server:latest \
   --transport http --host 0.0.0.0 --port 9000 \
+  --tool-source sdk \
   --disabled-tools "TOOL1,TOOL2" \
   --enabled-beta-tools "LINEAGE"
 ```

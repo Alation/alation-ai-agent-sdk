@@ -1,23 +1,22 @@
-import pytest
-import requests
 from unittest.mock import MagicMock, patch
 
+import pytest
+import requests
 from alation_ai_agent_sdk.api import (
-    AlationAPI,
-    AUTH_METHOD_SERVICE_ACCOUNT,
     AUTH_METHOD_BEARER_TOKEN,
+    AUTH_METHOD_SERVICE_ACCOUNT,
     AUTH_METHOD_SESSION,
     DEFAULT_CONNECT_TIMEOUT_IN_SECONDS,
     DEFAULT_READ_TIMEOUT_IN_SECONDS,
-)
-from alation_ai_agent_sdk.types import (
-    ServiceAccountAuthParams,
-    BearerTokenAuthParams,
-    SessionAuthParams,
+    AlationAPI,
 )
 from alation_ai_agent_sdk.errors import AlationAPIError
+from alation_ai_agent_sdk.types import (
+    BearerTokenAuthParams,
+    ServiceAccountAuthParams,
+    SessionAuthParams,
+)
 from alation_ai_agent_sdk.utils import SDK_VERSION
-
 
 # --- Mock API Responses & Constants ---
 MOCK_BASE_URL = "https://mock-alation-instance.com"
@@ -65,6 +64,38 @@ def session_api_instance():
             skip_instance_info=True,
         )
         return api
+
+
+def test_get_valid_token_renews_service_account(api_instance):
+    with (
+        patch.object(api_instance, "_token_is_valid_on_server", return_value=False),
+        patch.object(api_instance, "_generate_new_token") as renew,
+    ):
+        renew.side_effect = lambda: setattr(
+            api_instance, "access_token", "renewed-token"
+        )
+        assert api_instance.get_valid_token() == "renewed-token"
+        renew.assert_called_once_with()
+
+
+def test_get_valid_token_preserves_supplied_bearer(bearer_token_api_instance):
+    with patch.object(bearer_token_api_instance, "_generate_new_token") as renew:
+        assert bearer_token_api_instance.get_valid_token() == MOCK_ACCESS_TOKEN
+        renew.assert_not_called()
+
+
+def test_get_valid_token_rejects_session_auth(session_api_instance):
+    with pytest.raises(AlationAPIError, match="not allowed"):
+        session_api_instance.get_valid_token()
+
+
+def test_get_valid_token_rejects_missing_token(api_instance):
+    api_instance.access_token = None
+    with (
+        patch.object(api_instance, "_generate_new_token"),
+        pytest.raises(AlationAPIError, match="did not provide an access token"),
+    ):
+        api_instance.get_valid_token()
 
 
 # --- Tests for _fetch_and_cache_instance_info ---
