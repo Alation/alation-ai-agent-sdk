@@ -1,14 +1,16 @@
-import requests
-import pytest
-import os
 import asyncio
-from unittest.mock import patch, MagicMock
-from alation_ai_agent_mcp import server
-from alation_ai_agent_mcp.utils import MCP_SERVER_VERSION
+import os
+from unittest.mock import MagicMock, patch
+
+import pytest
+import requests
 from alation_ai_agent_sdk import (
     AlationTools,
     ServiceAccountAuthParams,
 )
+
+from alation_ai_agent_mcp import server
+from alation_ai_agent_mcp.utils import MCP_SERVER_VERSION
 
 
 @pytest.fixture(autouse=True)
@@ -72,10 +74,8 @@ def manage_disabled_tools_and_enabled_beta_tools_environment(monkeypatch):
     Fixture to set environment variables for disabled tools and enabled beta tools.
     This is used to test the server creation with specific tool configurations.
     """
-    monkeypatch.setenv(
-        "ALATION_DISABLED_TOOLS", ",".join([AlationTools.GET_DATA_PRODUCT])
-    )
-    monkeypatch.setenv("ALATION_ENABLED_BETA_TOOLS", ",".join([AlationTools.LINEAGE]))
+    monkeypatch.setenv("ALATION_DISABLED_TOOLS", AlationTools.GET_DATA_PRODUCT)
+    monkeypatch.setenv("ALATION_ENABLED_BETA_TOOLS", AlationTools.LINEAGE)
     yield
     monkeypatch.delenv("ALATION_DISABLED_TOOLS", raising=False)
     monkeypatch.delenv("ALATION_ENABLED_BETA_TOOLS", raising=False)
@@ -136,10 +136,10 @@ def test_create_server_success(
     """
     Test successful creation of the server and SDK initialization using installed package code.
     """
-    mock_sdk_class, mock_sdk_instance = mock_alation_sdk
+    mock_sdk_class, _ = mock_alation_sdk
     mock_mcp_class, mock_mcp_instance = mock_fastmcp
 
-    mcp_result = server.create_server("stdio")
+    mcp_result = server.create_server("stdio", tool_source="sdk")
 
     mock_mcp_class.assert_called_once_with(name="Alation MCP Server")
     mock_sdk_class.assert_called_once_with(
@@ -162,6 +162,7 @@ def test_create_server_disabled_tool_and_enabled_beta_tool(
         "stdio",
         disabled_tools_str=AlationTools.GET_DATA_PRODUCT,
         enabled_beta_tools_str=AlationTools.LINEAGE,
+        tool_source="sdk",
     )
 
     mock_mcp_class.assert_called_once_with(name="Alation MCP Server")
@@ -203,7 +204,7 @@ def test_create_server_disabled_tool_and_enabled_beta_tool_via_environment(
     mock_mcp_instance.reset_mock()
 
     # The manage fixture is the source of the disabled tools as well as the enabled beta tools
-    mcp_result = server.create_server("stdio")
+    mcp_result = server.create_server("stdio", tool_source="sdk")
 
     mock_mcp_class.assert_called_once_with(name="Alation MCP Server")
     assert mcp_result is mock_mcp_instance
@@ -239,10 +240,9 @@ def test_tool_registration(
     """
     Test that all default tools are registered correctly on the mocked MCP.
     """
-    mock_sdk_class, mock_sdk_instance = mock_alation_sdk
-    mock_mcp_class, mock_mcp_instance = mock_fastmcp
+    _, mock_mcp_instance = mock_fastmcp
 
-    server.create_server("stdio")
+    server.create_server("stdio", tool_source="sdk")
 
     # Expected default tools (no disabled tools, no beta tools enabled)
     expected_default_tools = {
@@ -273,7 +273,7 @@ def test_run_server_calls_create_and_run(mock_create_server, mock_fastmcp):
     """
     Test that run_server calls create_server and mcp.run().
     """
-    mock_mcp_class, mock_mcp_instance = mock_fastmcp
+    _, mock_mcp_instance = mock_fastmcp
     mock_create_server.return_value = mock_mcp_instance
 
     server.run_server()
@@ -293,10 +293,10 @@ def test_create_server_service_account(
     monkeypatch.setenv("ALATION_CLIENT_ID", "mock-client-id")
     monkeypatch.setenv("ALATION_CLIENT_SECRET", "mock-client-secret")
 
-    mock_sdk_class, mock_sdk_instance = mock_alation_sdk
+    mock_sdk_class, _ = mock_alation_sdk
     mock_mcp_class, mock_mcp_instance = mock_fastmcp
 
-    mcp_result = server.create_server("stdio")
+    mcp_result = server.create_server("stdio", tool_source="sdk")
 
     mock_mcp_class.assert_called_once_with(name="Alation MCP Server")
     mock_sdk_class.assert_called_once_with(
@@ -321,13 +321,15 @@ def test_run_server_cli_no_arguments(mock_create_server):
             None,
             None,
             None,
+            "remote",
+            None,
         )
 
         server.run_server()
 
         mock_create_server.assert_called_once()
         mock_create_server.assert_called_with(
-            "stdio", None, None, None, None, None, None, None, None
+            "stdio", None, None, None, None, None, None, None, None, "remote", None
         )
 
 
@@ -344,13 +346,25 @@ def test_run_server_cli_with_arguments(mock_create_server):
             None,
             None,
             None,
+            "sdk",
+            None,
         )
 
         server.run_server()
 
         mock_create_server.assert_called_once()
         mock_create_server.assert_called_with(
-            "stdio", None, None, "tool1,tool2", "tool3", None, None, None, None
+            "stdio",
+            None,
+            None,
+            "tool1,tool2",
+            "tool3",
+            None,
+            None,
+            None,
+            None,
+            "sdk",
+            None,
         )
 
 
@@ -366,7 +380,10 @@ def test_real_fastmcp_registers_tools_and_calls_shared_sdk(mock_alation_sdk):
         if name.isupper() and isinstance(value, str)
     )
     mcp = server.create_server(
-        "stdio", enabled_tools_str=enabled, enabled_beta_tools_str=enabled
+        "stdio",
+        enabled_tools_str=enabled,
+        enabled_beta_tools_str=enabled,
+        tool_source="sdk",
     )
 
     async def exercise():
@@ -386,6 +403,7 @@ def test_real_http_app_discovery_authentication_and_per_request_sdk(monkeypatch)
     """Keep discovery public, reject bad tokens, and forward each caller's token."""
     from fastmcp.server.auth import AccessToken
     from starlette.testclient import TestClient
+
     from alation_ai_agent_mcp.auth import AlationTokenVerifier
 
     async def verify_token(self, token):
@@ -403,17 +421,24 @@ def test_real_http_app_discovery_authentication_and_per_request_sdk(monkeypatch)
             "http",
             base_url="https://mock-alation.com",
             external_url="https://mcp.example.com",
+            tool_source="sdk",
         )
-        with TestClient(mcp.http_app(stateless_http=True, json_response=True)) as client:
+        with TestClient(
+            mcp.http_app(stateless_http=True, json_response=True)
+        ) as client:
             metadata_path = "/.well-known/oauth-protected-resource/mcp"
             metadata = client.get(metadata_path)
             assert metadata.status_code == 200
             assert metadata.json()["resource"] == "https://mcp.example.com/mcp"
-            assert metadata.json()["authorization_servers"] == ["https://mock-alation.com/"]
+            assert metadata.json()["authorization_servers"] == [
+                "https://mock-alation.com/"
+            ]
             headers = {"Accept": "application/json, text/event-stream"}
             request = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
             for auth in ({}, {"Authorization": "Bearer invalid-token"}):
-                rejected = client.post("/mcp", headers={**headers, **auth}, json=request)
+                rejected = client.post(
+                    "/mcp", headers={**headers, **auth}, json=request
+                )
                 assert rejected.status_code == 401
                 assert metadata_path in rejected.headers["www-authenticate"]
             sdk_factory.assert_not_called()

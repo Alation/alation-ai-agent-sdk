@@ -21,12 +21,12 @@ jobs:
         with:
           path: artifacts
 
-      - run: pip install artifacts/**/alation_ai_agent_sdk*.whl pytest==9.2.0
-      - run: pip install artifacts/**/alation_ai_agent_mcp*.whl
+      - name: Install SDK and MCP wheels from this checkout
+        run: pip install artifacts/sdk-wheel/*.whl artifacts/mcp-wheel/*.whl pytest==9.2.0
 
       - run: |
           set +e
-          pytest python/dist-mcp/tests/test_mcp_server.py --tb=line --maxfail=50 --disable-warnings -v --no-header > mcp-test-output.log 2>&1
+          pytest python/dist-mcp/tests --tb=line --maxfail=50 --disable-warnings -v --no-header > mcp-test-output.log 2>&1
           echo $? > mcp-exit-code.txt
           set -e
 
